@@ -6,6 +6,22 @@
 公開にあたって過程を 1 バージョンにまとめています。各判断の背後にある実測値と没になった案は
 [docs/ja/engineering-log.md](docs/ja/engineering-log.md) にあります。
 
+## v0.1.1 — 2026-12-04
+
+### 修正
+- **TensorRT rec バックエンドの GPU メモリリーク（上限なし）**。デバイスバッファを厳密な
+  `(in_shape, out_shape)` ごとにキャッシュし、一度も解放していませんでした。rec の入力幅は
+  バッチ内の最大アスペクト比で決まるため、画面が変わるたびに新しい形状が生まれます。
+  1 日稼働で 245 形状・cgroup kernel 側 約 38GB に達し、35B がメモリから追い出されました。
+  見える症状は「字幕が翻訳されなくなる」だけで、エラーは一切出ません。
+  LRU（上限 `TRT_REC_MAX_SHAPES`、既定 32）に変更：画面 1 回あたり 24MB → 0.02MB、
+  `avg_ms` は変化なし（10.8 → 10.1）、`test_vision.py` に回帰テストを追加
+- 異常終了後 `magnitude-dockerd` が起動しない問題を解消：`ExecStartPre` が PID を再利用された
+  古い pidfile を削除します（当時は「process with PID 2749 is still running」と出ていましたが、
+  2749 は `systemd --user` でした）
+- `voice-bench` に `MemoryMax=8G` を設定。将来リークしてもこのユニットが OOM され、
+  モデルのメモリを奪いません
+
 ## v0.1.0 — 2026-11-21
 
 ### 追加

@@ -7,6 +7,22 @@ This repository is the cleaned-up result of five days of on-device development
 The measurements behind each decision, and the approaches that were rejected, are in
 [docs/en/engineering-log.md](docs/en/engineering-log.md).
 
+## v0.1.1 — 2026-12-04
+
+### Fixed
+- **Unbounded GPU-memory leak in the TensorRT rec backend.** Device buffers were cached
+  per exact `(in_shape, out_shape)` and never freed; rec's input width follows the widest
+  aspect ratio in a batch, so every new screen minted new shapes. A day of running reached
+  245 shapes and ~38 GB of cgroup kernel memory, which pushed the 35B model out of RAM —
+  and the only visible symptom was captions that stopped translating, with no error.
+  The cache is now an LRU capped at `TRT_REC_MAX_SHAPES` (default 32): 24 MB per look → 0.02 MB,
+  `avg_ms` unchanged (10.8 → 10.1), regression tests in `test_vision.py`
+- `magnitude-dockerd` no longer stays dead after an unclean shutdown: `ExecStartPre` clears a
+  stale pidfile whose PID the kernel reused (it read "process with PID 2749 is still running"
+  when 2749 was `systemd --user`)
+- `voice-bench` gets `MemoryMax=8G` as a backstop, so a future leak OOMs that unit instead of
+  starving the model
+
 ## v0.1.0 — 2026-11-21
 
 ### Added

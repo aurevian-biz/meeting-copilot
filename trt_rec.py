@@ -42,10 +42,22 @@ Rebuild it after switching JetPack / upgrading TRT; the rebuild command is in RE
 
 from __future__ import annotations
 
+import os
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
+
+
+# Cap on cached engine shapes. Keying the buffer cache by exact shape is unbounded:
+# rec's input width follows the widest aspect ratio in a batch, which is a continuous
+# value, so every new screen produces new shapes. Each new shape used to cudaMalloc two
+# buffers that were never freed -- after a day that reached 245 shapes and 38 GB of
+# cgroup kernel memory, which pushed the 35B model out of RAM and made captions stop
+# translating with no error at all. cudaMalloc on unified memory is only bookkeeping,
+# so an LRU with eviction is far cheaper than an unbounded cache.
+MAX_SHAPES = int(os.environ.get("TRT_REC_MAX_SHAPES", "32"))
 
 
 class TrtRecSession:
@@ -87,7 +99,9 @@ class TrtRecSession:
         err, stream = rt.cudaStreamCreate()
         self._check(err, "cudaStreamCreate")
         self.stream = stream
-        self._mem: dict[tuple, tuple] = {}    # (in_shape,out_shape) -> (d_in,d_out,bytes_in,bytes_out)
+        # (in_shape,out_shape) -> (d_in,d_out,bytes_in,bytes_out), least-recently-used first
+        self._mem: OrderedDict[tuple, tuple] = OrderedDict()
+        self.evicted = 0
 
         # Stats: how many batches ran on GPU, how many fell back, how long each forward pass took
         self.calls = 0
@@ -100,20 +114,43 @@ class TrtRecSession:
         if int(err) != 0:
             raise RuntimeError(f"{what} 失败：{err}")
 
+    def _free_buf(self, d_in, d_out, *_rest) -> None:
+        """Free one shape's two buffers. Every call stream-syncs, so nothing is in flight."""
+        for ptr in (d_in, d_out):
+            try:
+                self._rt.cudaFree(ptr)
+            except Exception:  # noqa: BLE001
+                pass
+
     def _buffers(self, in_shape, out_shape):
-        """Cache device memory by shape. Every malloc on unified memory costs, and this runs per batch."""
+        """Cache device memory by shape, LRU-evicted at MAX_SHAPES.
+
+        A hit moves the entry to the back; when full, the least recently used shape is
+        freed before allocating. An unbounded cache grows with screen content forever
+        (two buffers per new width, never released) -- that was this module's only leak.
+        """
         key = (in_shape, out_shape)
         hit = self._mem.get(key)
-        if hit is None:
-            rt = self._rt
-            n_in = int(np.prod(in_shape)) * 4
-            n_out = int(np.prod(out_shape)) * 4
-            e1, d_in = rt.cudaMalloc(n_in)
-            e2, d_out = rt.cudaMalloc(n_out)
-            self._check(e1, "cudaMalloc(in)")
+        if hit is not None:
+            self._mem.move_to_end(key)
+            return hit
+
+        while len(self._mem) >= MAX_SHAPES:
+            _k, v = self._mem.popitem(last=False)
+            self._free_buf(*v)
+            self.evicted += 1
+
+        rt = self._rt
+        n_in = int(np.prod(in_shape)) * 4
+        n_out = int(np.prod(out_shape)) * 4
+        e1, d_in = rt.cudaMalloc(n_in)
+        self._check(e1, "cudaMalloc(in)")
+        e2, d_out = rt.cudaMalloc(n_out)
+        if int(e2) != 0:
+            self._free_buf(d_in, 0)
             self._check(e2, "cudaMalloc(out)")
-            hit = (d_in, d_out, n_in, n_out)
-            self._mem[key] = hit
+        hit = (d_in, d_out, n_in, n_out)
+        self._mem[key] = hit
         return hit
 
     # ---------------------------------------------------------------- Forward
@@ -172,12 +209,13 @@ class TrtRecSession:
             "fallback_pct": round(100.0 * self.fallbacks / n, 1) if n else 0.0,
             "avg_ms": round(self.total_ms / self.calls, 1) if self.calls else 0.0,
             "shapes": len(self._mem),
+            "shapes_limit": MAX_SHAPES,
+            "evicted": self.evicted,
         }
 
     def close(self) -> None:
-        for d_in, d_out, _a, _b in self._mem.values():
-            self._rt.cudaFree(d_in)
-            self._rt.cudaFree(d_out)
+        for v in list(self._mem.values()):
+            self._free_buf(*v)
         self._mem.clear()
         try:
             self._rt.cudaStreamDestroy(self.stream)

@@ -37,6 +37,13 @@ ExecStart=__HOME__/.venv/bin/python __HOME__/voice_server.py \
     --vision-trt ${MC_DATA}/models/rec_fp16.engine
 Restart=always
 RestartSec=3
+# Memory cap. Normal use is ~3 GB (TRT engine + CUDA context included), but the
+# capture/GPU side once leaked kernel memory on every look (~20 MB each, up to 38 GB
+# in a day), which pushed the 35B model out of RAM -- and the only symptom was captions
+# that stopped translating without an error. With a cap the leak OOMs this unit, the
+# Restart above brings it back in seconds, and the model keeps its memory.
+MemoryMax=8G
+MemorySwapMax=0
 PrivateTmp=no
 
 [Install]

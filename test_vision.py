@@ -9,6 +9,7 @@ No capture card, no OCR engine: only intent detection, redaction, context assemb
 frame fingerprinting, and look()'s "all black means no signal" guard.
 """
 
+import collections
 import os
 import sys
 import time
@@ -403,6 +404,67 @@ class TestLookGuards(unittest.TestCase):
         self.assertTrue(second["cached"])
         third = v.look(force=True)        # force bypasses the cache
         self.assertFalse(third["cached"])
+
+
+# ---------------------------------------------------------------- TRT buffer cache
+class TrtBufferCacheTest(unittest.TestCase):
+    """The device-buffer cache must stay bounded.
+
+    Regression: it was keyed by exact input shape and nothing was ever freed. rec's input
+    width follows the widest aspect ratio in a batch, so every new screen produced new
+    shapes; a day of captions reached 245 shapes and 38 GB of cgroup kernel memory, which
+    pushed the 35B model out of RAM and made translation fail silently.
+    """
+
+    @staticmethod
+    def _session():
+        import trt_rec
+        s = trt_rec.TrtRecSession.__new__(trt_rec.TrtRecSession)
+        s._mem = collections.OrderedDict()
+        s.evicted = 0
+        s.allocated = []
+        s.freed = []
+
+        class _RT:
+            def cudaMalloc(_self, n):
+                s.allocated.append(n)
+                return (0, len(s.allocated))
+
+            def cudaFree(_self, ptr):
+                if ptr:
+                    s.freed.append(ptr)
+                return (0,)
+
+        s._rt = _RT()
+        return s
+
+    def test_shape_cache_is_bounded(self):
+        import trt_rec
+        s = self._session()
+        for w in range(1, 201):                      # 200 distinct shapes
+            s._buffers((1, 3, 48, w), (1, w, 25))
+        self.assertLessEqual(len(s._mem), trt_rec.MAX_SHAPES)
+        self.assertEqual(s.evicted, 200 - trt_rec.MAX_SHAPES)
+        # every evicted shape frees both of its buffers
+        self.assertEqual(len(s.freed), 2 * (200 - trt_rec.MAX_SHAPES))
+
+    def test_repeated_shape_is_not_reallocated(self):
+        s = self._session()
+        first = s._buffers((1, 3, 48, 320), (1, 320, 25))
+        again = s._buffers((1, 3, 48, 320), (1, 320, 25))
+        self.assertIs(first, again)
+        self.assertEqual(len(s.allocated), 2)         # one in + one out, once
+
+    def test_hit_refreshes_recency(self):
+        import trt_rec
+        s = self._session()
+        hot = ((1, 3, 48, 320), (1, 320, 25))
+        s._buffers(*hot)
+        for w in range(1, trt_rec.MAX_SHAPES + 1):    # fill the cache, touching `hot` every round
+            s._buffers(*hot)
+            s._buffers((1, 3, 48, 1000 + w), (1, 1000 + w, 25))
+        self.assertIn(hot, s._mem)                    # the recently used shape survived...
+        self.assertEqual(s.evicted, 1)                # ...and the first cold shape paid for it
 
 
 if __name__ == "__main__":

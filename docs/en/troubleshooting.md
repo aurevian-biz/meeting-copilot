@@ -44,6 +44,7 @@ restarting the service does not refresh the HTML in the browser.
 |---|---|
 | First 1.2 s all black / noise | MS2109 warm-up frames; you must **drop 40 frames** before judging (noise makes `std ≠ 0`, dropping only a few frames is not enough) |
 | One screen look takes 3.4~3.9s | Normal: 1.2s warm-up + OCR ≈ lines × 30ms |
+| Captions stop translating, `trans_ms` stays 0, and nothing errors | The 35B never loaded: check `MemAvailable` and the `kernel` line of voice-bench's cgroup `memory.stat`. The device-buffer cache used to be keyed by exact tensor shape and never freed — ~20 MB leaked per look, 38 GB in a day |
 | OCR suddenly 5~10× slower | The `cuda-python` version does not match JetPack → TensorRT silently falls back to CPU, and the log says not a word about it |
 | The picture changed but the text did not | `/api/look` caches by fingerprint internally, so the same frame is not recomputed |
 | Our own captions leak into the vocabulary | The caption page is on that screen; we now drop a line if it shares an 8-character substring with any of the last 30 captions |

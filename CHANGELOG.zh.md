@@ -6,6 +6,18 @@
 每个技术决策背后的实测数据与被否掉的方案，见
 [docs/zh/engineering-log.md](docs/zh/engineering-log.md)。
 
+## v0.1.1 — 2026-12-04
+
+### 修复
+- **TensorRT rec 后端的显存无界泄漏**。显存按精确的 `(in_shape, out_shape)` 缓存且从不释放；
+  rec 的输批宽度取决于一批文字框的最大宽高比，屏幕一换就生成新形状。跑一天堆到 245 个形状、
+  cgroup kernel 侧约 38GB，把 35B 挤出内存——而唯一可见的症状是「字幕不再翻译」，没有任何报错。
+  现在改成 LRU，上限 `TRT_REC_MAX_SHAPES`（默认 32）：每次看屏幕 24MB → 0.02MB，
+  `avg_ms` 无变化（10.8 → 10.1），`test_vision.py` 加了回归用例
+- 非正常关机后 `magnitude-dockerd` 不再永久起不来：`ExecStartPre` 清掉 PID 已被复用的陈旧
+  pidfile（当时日志写「process with PID 2749 is still running」，而 2749 是 `systemd --user`）
+- `voice-bench` 加 `MemoryMax=8G` 兜底：将来再漏，OOM 掉的是它自己，而不是把模型饿死
+
 ## v0.1.0 — 2026-11-21
 
 ### 新增

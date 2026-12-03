@@ -64,6 +64,10 @@ for f in caption-bench voice-bench magnitude magnitude-dockerd; do
 done
 
 install -m 0755 "$HERE/magnitude-up.sh" /usr/local/bin/magnitude-up.sh
+# the prestart hook needs the machine-specific data dir baked in, same as the units
+sed -e "s|__DATA__|$MC_DATA|g" "$HERE/magnitude-dockerd-prestart.sh" \
+    > /usr/local/bin/magnitude-dockerd-prestart.sh
+chmod 0755 /usr/local/bin/magnitude-dockerd-prestart.sh
 
 # ---- 3. activate
 systemctl daemon-reload
